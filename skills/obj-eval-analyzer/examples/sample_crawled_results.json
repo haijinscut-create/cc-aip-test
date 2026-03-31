@@ -1,0 +1,15 @@
+{
+  "stats": {
+    "model": "test-model",
+    "total": 5,
+    "success": 5,
+    "failed": 0
+  },
+  "results": [
+    {"index": 0, "id": "001", "query": "这个产品非常好用，推荐购买", "api_response": {"success": true, "data": {"choices": [{"message": {"content": "正面"}}]}, "status_code": 200}},
+    {"index": 1, "id": "002", "query": "质量太差了，退货", "api_response": {"success": true, "data": {"choices": [{"message": {"content": "负面"}}]}, "status_code": 200}},
+    {"index": 2, "id": "003", "query": "这个产品还行吧", "api_response": {"success": true, "data": {"choices": [{"message": {"content": "正面"}}]}, "status_code": 200}},
+    {"index": 3, "id": "004", "query": "超级满意，五星好评", "api_response": {"success": true, "data": {"choices": [{"message": {"content": "正面"}}]}, "status_code": 200}},
+    {"index": 4, "id": "005", "query": "不太满意但能用", "api_response": {"success": true, "data": {"choices": [{"message": {"content": "中性"}}]}, "status_code": 200}}
+  ]
+}
