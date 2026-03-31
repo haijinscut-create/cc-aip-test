@@ -1,0 +1,14 @@
+{
+  "api_key": "your_qwen_api_key",
+  "model_id": "qwen-max",
+  "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+  "data_file": "data.json",
+  "output_dir": "results",
+  "request_delay": 1.0,
+  "timeout": 300,
+  "extra_params": {
+    "temperature": 0.7,
+    "max_tokens": 8192,
+    "enable_thinking": true
+  }
+}

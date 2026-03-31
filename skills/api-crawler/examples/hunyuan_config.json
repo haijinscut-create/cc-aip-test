@@ -1,0 +1,13 @@
+{
+  "api_key": "your_hunyuan_api_key",
+  "model_id": "hunyuan-lite",
+  "base_url": "https://api.hunyuan.cloud.tencent.com/v1",
+  "data_file": "data.json",
+  "output_dir": "results",
+  "request_delay": 1.0,
+  "timeout": 300,
+  "extra_params": {
+    "temperature": 0.7,
+    "max_tokens": 8192
+  }
+}
