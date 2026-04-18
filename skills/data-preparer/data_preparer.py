@@ -67,17 +67,26 @@ class PromptTemplate:
             return f.read()
 
     def _extract_variables(self) -> List[str]:
-        """提取模版中的变量名"""
-        pattern = r'\{([^}]+)\}'
+        """提取模版中的变量名（仅匹配单行、不含引号和换行的合法变量名）"""
+        pattern = r'\{([^}\n"\']+)\}'
         return list(set(re.findall(pattern, self.template_content)))
 
-    def fill(self, data: Dict[str, str]) -> str:
-        """填充模版变量"""
+    def fill(self, data: Dict[str, str], item_id: str = '') -> Tuple[str, List[str]]:
+        """填充模版变量，返回(填充结果, 未匹配��变量列表)"""
         result = self.template_content
         for key, value in data.items():
             placeholder = f'{{{key}}}'
             result = result.replace(placeholder, str(value))
-        return result
+
+        # 检查是否有未被填充的变量，替换为空并记录
+        unfilled = []
+        for var in self.variables:
+            placeholder = f'{{{var}}}'
+            if placeholder in result:
+                unfilled.append(var)
+                result = result.replace(placeholder, '空')
+
+        return result, unfilled
 
 
 class DataPreparer:
@@ -125,10 +134,22 @@ class DataPreparer:
             })
         return results
 
+    def _warn_unfilled(self, unfilled: List[str], item_id: str, idx: int) -> None:
+        """对未匹配的变量发出告警（只在首次出现时告警）"""
+        if unfilled:
+            if not hasattr(self, '_warned_vars'):
+                self._warned_vars = set()
+            new_vars = [v for v in unfilled if v not in self._warned_vars]
+            if new_vars:
+                self._warned_vars.update(new_vars)
+                print(f'[警告] 第{idx+1}条(ID: {item_id}): 模版变量 {new_vars} 在数据中无对应字段，已替换为空')
+
     def prepare_data_only(self, raw_data: List[Dict]) -> None:
         """仅使用原始数据"""
         for idx, item in enumerate(raw_data):
-            filled_prompt = self.template.fill(item)
+            item_id = item.get('id', f'{idx:04d}')
+            filled_prompt, unfilled = self.template.fill(item, item_id)
+            self._warn_unfilled(unfilled, item_id, idx)
             # 保留原始数据的所有字段，并添加query
             result = item.copy()
             result['query'] = filled_prompt
@@ -136,10 +157,12 @@ class DataPreparer:
 
     def prepare_crawled_only(self, crawled_data: List[Dict]) -> None:
         """仅使用爬取结果"""
-        for item in crawled_data:
-            filled_prompt = self.template.fill({'爬取结果': item['crawled_content']})
+        for idx, item in enumerate(crawled_data):
+            item_id = item.get('id', f"{item['index']:04d}")
+            filled_prompt, unfilled = self.template.fill({'爬取结果': item['crawled_content']}, item_id)
+            self._warn_unfilled(unfilled, item_id, idx)
             self.results.append({
-                'id': item.get('id', f"{item['index']:04d}"),
+                'id': item_id,
                 'query': filled_prompt
             })
 
@@ -150,9 +173,11 @@ class DataPreparer:
             combined = raw_item.copy()
             combined['爬取结果'] = crawled_item['crawled_content']
 
-            filled_prompt = self.template.fill(combined)
+            item_id = raw_item.get('id', f'{idx:04d}')
+            filled_prompt, unfilled = self.template.fill(combined, item_id)
+            self._warn_unfilled(unfilled, item_id, idx)
             self.results.append({
-                'id': raw_item.get('id', f'{idx:04d}'),
+                'id': item_id,
                 'query': filled_prompt
             })
 

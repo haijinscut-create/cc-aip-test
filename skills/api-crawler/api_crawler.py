@@ -74,8 +74,24 @@ def validate_data_file(data_file: str, logger: logging.Logger) -> bool:
         return False
 
 
+def is_response_valid(api_resp: dict) -> bool:
+    """判断API响应是否有效（HTTP成功且模型返回了实际内容）"""
+    if not isinstance(api_resp, dict) or not api_resp.get('success', False):
+        return False
+    # 检查模型是否返回了实际内容（处理中转API返回空content的情况）
+    data = api_resp.get('data', {})
+    choices = data.get('choices', [])
+    if not choices:
+        return False
+    message = choices[0].get('message', {})
+    content = message.get('content')
+    if not content:
+        return False
+    return True
+
+
 def load_existing_results(output_dir: str, logger: logging.Logger) -> Set[int]:
-    """加载已有结果，返回已处理的索引集合"""
+    """加载已有结果，返回已成功处理的索引集合（失败的会被重新爬取）"""
     result_file = os.path.join(output_dir, 'crawled_results.json')
 
     if not os.path.exists(result_file):
@@ -84,19 +100,64 @@ def load_existing_results(output_dir: str, logger: logging.Logger) -> Set[int]:
 
     try:
         processed_indices = set()
+        failed_count = 0
+        empty_content_count = 0
         with open(result_file, 'r', encoding='utf-8') as f:
             for line in f:
                 line = line.strip()
                 if line:
                     item = json.loads(line)
                     if 'index' in item:
-                        processed_indices.add(item['index'])
-        logger.info(f"找到已有结果文件，已处理{len(processed_indices)}条数据")
+                        api_resp = item.get('api_response', {})
+                        if is_response_valid(api_resp):
+                            processed_indices.add(item['index'])
+                        else:
+                            failed_count += 1
+                            # 区分HTTP失败和空content
+                            if isinstance(api_resp, dict) and api_resp.get('success', False):
+                                empty_content_count += 1
+        msg = f"找到已有结果文件，已成功{len(processed_indices)}条，失败{failed_count}条（将重新爬取）"
+        if empty_content_count > 0:
+            msg += f"，其中{empty_content_count}条为空响应（模型未返回内容）"
+        logger.info(msg)
         return processed_indices
 
     except Exception as e:
         logger.warning(f"读取已有结果文件失败: {e}，将从头开始")
         return set()
+
+
+def rewrite_results_skip_failed(output_dir: str, logger: logging.Logger) -> int:
+    """重写结果文件，剔除失败的条目，返回剔除数量"""
+    result_file = os.path.join(output_dir, 'crawled_results.json')
+
+    if not os.path.exists(result_file):
+        return 0
+
+    try:
+        kept_lines = []
+        removed = 0
+        with open(result_file, 'r', encoding='utf-8') as f:
+            for line in f:
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                item = json.loads(stripped)
+                api_resp = item.get('api_response', {})
+                if is_response_valid(api_resp):
+                    kept_lines.append(stripped)
+                else:
+                    removed += 1
+
+        if removed > 0:
+            with open(result_file, 'w', encoding='utf-8') as f:
+                for line in kept_lines:
+                    f.write(line + '\n')
+            logger.info(f"已从结果文件中剔除{removed}条失败记录，准备重新爬取")
+        return removed
+    except Exception as e:
+        logger.warning(f"重写结果文件失败: {e}")
+        return 0
 
 
 def backup_files(config_file: str, data_file: str, output_dir: str, logger: logging.Logger):
@@ -238,7 +299,7 @@ def process_single_item(args):
             if key not in ['id', 'query', 'param']:
                 result_data[key] = value
 
-        return {"success": True, "data": result_data, "index": idx, "id": item_id, "elapsed_time": elapsed_time}
+        return {"success": is_response_valid(result), "data": result_data, "index": idx, "id": item_id, "elapsed_time": elapsed_time}
     except Exception as e:
         return {"success": False, "error": str(e), "index": idx, "elapsed_time": 0}
 
@@ -313,10 +374,13 @@ def process_data_file(
     # 备份配置和数据文件
     backup_files(config.get('config_file', 'api_config.json'), config['data_file'], output_dir, logger)
 
-    # 加载已有结果（断点续传）
+    # 加载已有结果（断点续传，只跳过成功的，失败的重新爬取）
     processed_indices = set()
     if resume:
         processed_indices = load_existing_results(output_dir, logger)
+        # 剔除失败条目，避免重跑时产生重复
+        if processed_indices:
+            rewrite_results_skip_failed(output_dir, logger)
 
     # 读取数据
     with open(config['data_file'], 'r', encoding='utf-8') as f:
@@ -388,14 +452,19 @@ def process_data_file(
                         logger.info(f"[{stats['success']+stats['failed']}/{items_to_process}] 成功 - ID: {result['id']}, 耗时: {result['elapsed_time']:.3f}秒")
                     else:
                         stats['failed'] += 1
+                        item_id = result.get('id', f"unknown_{result['index']}")
+                        # API失败时也写入结果文件（与单进程行为一致）
+                        if 'data' in result:
+                            out_f.write(json.dumps(result['data'], ensure_ascii=False) + '\n')
+                            out_f.flush()
                         time_records.append({
                             'index': result['index'],
-                            'id': f"unknown_{result['index']}",
+                            'id': item_id,
                             'elapsed_time': result['elapsed_time'],
                             'success': False,
                             'timestamp': datetime.now().isoformat()
                         })
-                        logger.error(f"[{stats['success']+stats['failed']}/{items_to_process}] 失败 - 索引: {result['index']}")
+                        logger.error(f"[{stats['success']+stats['failed']}/{items_to_process}] 失败 - ID: {item_id}, 索引: {result['index']}")
     else:
         logger.info("使用单进程模式")
         client = APIClient(config['api_key'], config['model_id'], config['base_url'], config.get('timeout', 120))
@@ -439,7 +508,7 @@ def process_data_file(
                         if key not in ['id', 'query', 'param']:
                             result_data[key] = value
 
-                    if result["success"]:
+                    if is_response_valid(result):
                         stats["success"] += 1
                         time_records.append({
                             'index': idx,
