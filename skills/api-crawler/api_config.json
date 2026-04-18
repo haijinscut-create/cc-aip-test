@@ -1,12 +1,13 @@
 {
-  "api_key": "sk-5e42a9ea80fc4a969ab194fff66b0bf3",
-  "model_id": "qwen3-max",
-  "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-  "data_file": "D:/claude/duobao-api/data.json",
-  "output_dir": "D:/claude/crawl-data-tools/crawled_results_qwen3-max_0331_nothink",
+  "api_key": "7d6da388-e56a-4a2d-83f6-2871a84e6121",
+  "model_id": "doubao-seed-2-0-pro-260215",
+  "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+  "data_file": "D:/claude/exp/中学语文批改/jobs/260402_1/iteration_0/dev/crawl_data.json",
+  "output_dir": "D:/claude/exp/中学语文批改/jobs/260402_1/iteration_0/dev",
+  "request_delay": 0.5,
+  "timeout": 300,
   "extra_params": {
-    "temperature": 0.7,
-    "max_tokens": 8192,
-    "enable_thinking": false
+    "reasoning_effort": "minimal",
+    "max_tokens": 32768
   }
 }

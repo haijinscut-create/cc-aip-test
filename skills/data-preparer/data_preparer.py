@@ -129,10 +129,10 @@ class DataPreparer:
         """仅使用原始数据"""
         for idx, item in enumerate(raw_data):
             filled_prompt = self.template.fill(item)
-            self.results.append({
-                'id': item.get('id', f'{idx:04d}'),
-                'query': filled_prompt
-            })
+            # 保留原始数据的所有字段，并添加query
+            result = item.copy()
+            result['query'] = filled_prompt
+            self.results.append(result)
 
     def prepare_crawled_only(self, crawled_data: List[Dict]) -> None:
         """仅使用爬取结果"""

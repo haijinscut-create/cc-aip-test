@@ -43,10 +43,21 @@ cp examples/doubao_config.json api_config.json
 
 每行一个JSON对象，必须包含 `query` 字段：
 
+**纯文本数据**：
 ```json
 {"id": "test_001", "query": "你的问题1", "param": {"temperature": 0.7}}
 {"id": "test_002", "query": "你的问题2"}
 ```
+
+**多模态数据（文本+图片）**：
+```json
+{"id": "test_001", "query": "请批改这篇作文", "image_url": "https://example.com/image1.jpg"}
+{"id": "test_002", "query": "分析这张图片", "image_url": "data:image/jpeg;base64,/9j/4AAQ..."}
+```
+
+支持的图片格式：
+- HTTP/HTTPS URL
+- Base64编码的Data URL
 
 ### 4. 运行爬取
 
@@ -68,39 +79,20 @@ python api_crawler.py --config api_config.json --no-resume
 
 ```
 results/
-├── config_backup_20260329_100000.json    # 配置文件备份
-├── data_backup_20260329_100000.json      # 数据文件备份
-├── crawled_results.json                  # 统一结果文件
+├── api_config.json                       # 配置文件备份
+├── data.json                             # 数据文件备份
+├── crawled_results.json                  # 统一结果文件（JSON Lines格式）
 ├── crawled.log                           # 日志文件
 └── crawled_time.txt                      # 耗时统计
 ```
 
-### crawled_results.json
+### crawled_results.json（JSON Lines格式）
+
+每行一条结果：
 
 ```json
-{
-  "stats": {
-    "model": "doubao-pro-32k",
-    "total": 100,
-    "success": 98,
-    "failed": 2,
-    "start_time": "2026-03-29T10:00:00",
-    "end_time": "2026-03-29T10:05:00",
-    "process_count": 4,
-    "resumed": false
-  },
-  "results": [
-    {
-      "index": 0,
-      "id": "test_001",
-      "query": "...",
-      "param": {...},
-      "api_response": {...},
-      "elapsed_time": 1.234,
-      "timestamp": "2026-03-29T10:00:01"
-    }
-  ]
-}
+{"index": 0, "id": "test_001", "query": "...", "param": {...}, "api_response": {...}, "elapsed_time": 1.234, "timestamp": "2026-03-29T10:00:01"}
+{"index": 1, "id": "test_002", "query": "...", "param": {...}, "api_response": {...}, "elapsed_time": 1.456, "timestamp": "2026-03-29T10:00:02"}
 ```
 
 ### crawled_time.txt
@@ -122,10 +114,10 @@ results/
 
 默认启用断点续传。当爬取中断后再次运行时：
 
-1. 自动检测 `crawled_results.json` 中已处理的数据
+1. 自动检测 `crawled_results.json` 中已处理的数据（读取每行的index字段）
 2. 跳过已处理的索引
 3. 只处理未完成的数据
-4. 合并新旧结果到统一文件
+4. 追加新结果到文件末尾
 
 ```bash
 # 中断后继续（自动断点续传）
@@ -137,12 +129,12 @@ python api_crawler.py --config api_config.json --no-resume
 
 ## 多进程说明
 
-脚本会自动根据数据量决定进程数：
-
+脚本会自动判断：
 - < 10条：单进程
-- 10-49条：2进程
-- 50-199条：4进程
-- >= 200条：8进程（最多不超过CPU核心数）
+- 10-49条：6进程
+- 50-199条：8进程
+- ≥ 200条：8进程（不超过CPU核心数）
+- 如果带思考的话尽可能的增加进程，但不超过CPU核心数
 
 手动指定：
 

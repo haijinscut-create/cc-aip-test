@@ -54,27 +54,6 @@ cp examples/claude_config.json api_config.json
 
 ### 3. 编辑配置文件
 
-**重要：路径格式规范**
-- JSON配置文件中的路径必须使用正斜杠 `/` 或双反斜杠 `\\`
-- Windows路径示例：
-  - ✅ 正确：`"D:/claude/data.json"`
-  - ✅ 正确：`"D:\\\\claude\\\\data.json"`
-  - ❌ 错误：`"D:\claude\data.json"` (会导致JSON转义错误)
-
-**配置文件创建方法**
-使用bash heredoc创建配置文件（避免转义问题）：
-```bash
-cat > api_config.json << 'EOF'
-{
-  "api_key": "your-api-key",
-  "model_id": "model-name",
-  "base_url": "https://api.example.com/v1",
-  "data_file": "D:/path/to/data.json",
-  "output_dir": "D:/path/to/output"
-}
-EOF
-```
-
 帮助用户填入API密钥和其他参数。
 
 ### 4. 检查思考模式配置
@@ -152,19 +131,21 @@ python api_crawler.py --config api_config.json --start 50
 输出目录结构：
 ```
 results/
-├── config_backup_20260329_100000.json    # 配置备份
-├── data_backup_20260329_100000.json      # 数据备份
-├── crawled_results.json                  # 统一结果
-└── crawled.log                           # 日志文件
+├── api_config.json                       # 配置备份
+├── data.json                             # 数据备份
+├── crawled_results.json                  # 统一结果（JSON Lines格式）
+├── crawled.log                           # 日志文件
+└── crawled_time.txt                      # 耗时统计
 ```
 
 ## 多进程说明
 
 脚本会自动判断：
 - < 10条：单进程
-- 10-49条：2进程
-- 50-199条：4进程
+- 10-49条：6进程
+- 50-199条：8进程
 - ≥ 200条：8进程（不超过CPU核心数）
+- 如果带思考的话尽可能的增加进程，但不超过CPU核心数
 
 **注意**：多进程模式下无法使用request_delay，请注意API限流。
 
@@ -232,46 +213,30 @@ results/
 
 ## 输出格式
 
-### crawled_results.json
+### crawled_results.json（JSON Lines格式）
+每行一条结果：
 ```json
-{
-  "stats": {
-    "model": "gpt-4o",
-    "base_url": "https://api.openai.com/v1",
-    "total": 100,
-    "success": 98,
-    "failed": 2,
-    "start_time": "2026-03-29T10:00:00",
-    "end_time": "2026-03-29T10:05:00",
-    "process_count": 4,
-    "resumed": true
-  },
-  "results": [
-    {
-      "index": 0,
-      "id": "test_001",
-      "query": "...",
-      "param": {...},
-      "api_response": {...},
-      "elapsed_time": 1.234,
-      "timestamp": "2026-03-29T10:00:01"
-    }
-  ]
-}
+{"index": 0, "id": "test_001", "query": "...", "param": {...}, "api_response": {...}, "elapsed_time": 1.234, "timestamp": "2026-03-29T10:00:01"}
+{"index": 1, "id": "test_002", "query": "...", "param": {...}, "api_response": {...}, "elapsed_time": 1.456, "timestamp": "2026-03-29T10:00:02"}
 ```
 
 ### crawled.log
 ```
 2026-03-29 10:00:00 [INFO] 开始爬取任务
+2026-03-29 10:00:00 [INFO] 模型: gpt-4o
+2026-03-29 10:00:00 [INFO] API: https://api.openai.com/v1
 2026-03-29 10:00:00 [INFO] 正在检查数据文件格式...
 2026-03-29 10:00:00 [INFO] 数据文件格式正确，共100条有效数据
 2026-03-29 10:00:00 [INFO] 找到已有结果文件，已处理50条数据
 2026-03-29 10:00:00 [INFO] 待处理: 50条
-2026-03-29 10:00:00 [INFO] 模型: gpt-4o
 2026-03-29 10:00:00 [INFO] 进程数: 4 (多进程)
 2026-03-29 10:00:01 [INFO] [1/50] 成功 - ID: test_051, 耗时: 1.234秒
 ...
 2026-03-29 10:05:00 [INFO] 爬取完成！
+2026-03-29 10:05:00 [INFO] 模型: gpt-4o
+2026-03-29 10:05:00 [INFO] 总计: 50 条
+2026-03-29 10:05:00 [INFO] 成功: 48 条
+2026-03-29 10:05:00 [INFO] 失败: 2 条
 ```
 
 ### crawled_time.txt
@@ -301,13 +266,6 @@ results/
 8. **耗时统计** - 每次调用的耗时记录在crawled_time.txt，便于性能分析
 
 ## 故障排查
-
-### JSON转义错误
-```
-错误：json.decoder.JSONDecodeError: Invalid \escape
-原因：Windows路径使用单反斜杠 \ 导致JSON解析失败
-解决：使用正斜杠 / 或双反斜杠 \\，建议用bash heredoc创建配置文件
-```
 
 ### 多进程失败
 ```

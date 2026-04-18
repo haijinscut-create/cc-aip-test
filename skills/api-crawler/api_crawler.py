@@ -83,10 +83,14 @@ def load_existing_results(output_dir: str, logger: logging.Logger) -> Set[int]:
         return set()
 
     try:
+        processed_indices = set()
         with open(result_file, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-
-        processed_indices = {item['index'] for item in data.get('results', [])}
+            for line in f:
+                line = line.strip()
+                if line:
+                    item = json.loads(line)
+                    if 'index' in item:
+                        processed_indices.add(item['index'])
         logger.info(f"找到已有结果文件，已处理{len(processed_indices)}条数据")
         return processed_indices
 
@@ -100,12 +104,25 @@ def backup_files(config_file: str, data_file: str, output_dir: str, logger: logg
     os.makedirs(output_dir, exist_ok=True)
 
     config_backup = os.path.join(output_dir, 'api_config.json')
-    shutil.copy2(config_file, config_backup)
-    logger.info(f"配置文件已备份到: {config_backup}")
+    try:
+        # 如果源文件和目标文件是同一个文件，跳过备份
+        if os.path.abspath(config_file) == os.path.abspath(config_backup):
+            logger.info(f"配置文件与备份路径相同，跳过备份")
+        else:
+            shutil.copy2(config_file, config_backup)
+            logger.info(f"配置文件已备份到: {config_backup}")
+    except PermissionError:
+        logger.warning(f"配置文件备份失败（文件被占用），跳过备份")
 
     data_backup = os.path.join(output_dir, 'data.json')
-    shutil.copy2(data_file, data_backup)
-    logger.info(f"数据文件已备份到: {data_backup}")
+    try:
+        if os.path.abspath(data_file) == os.path.abspath(data_backup):
+            logger.info(f"数据文件与备份路径相同，跳过备份")
+        else:
+            shutil.copy2(data_file, data_backup)
+            logger.info(f"数据文件已备份到: {data_backup}")
+    except PermissionError:
+        logger.warning(f"数据文件备份失败（文件被占用），跳过备份")
 
 
 def load_config(config_file: str = "api_config.json") -> Dict:
@@ -137,13 +154,22 @@ class APIClient:
             "Authorization": f"Bearer {api_key}"
         }
 
-    def call_api(self, query: str, extra_params: Optional[Dict] = None) -> tuple:
+    def call_api(self, query: str, image_url: Optional[str] = None, extra_params: Optional[Dict] = None) -> tuple:
         """调用API接口，返回(结果, 耗时)"""
         url = f"{self.base_url}/chat/completions"
 
+        # 构建content：支持纯文本或多模态（文本+图片）
+        if image_url:
+            content = [
+                {"type": "text", "text": query},
+                {"type": "image_url", "image_url": {"url": image_url}}
+            ]
+        else:
+            content = query
+
         payload = {
             "model": self.model_id,
-            "messages": [{"role": "user", "content": query}]
+            "messages": [{"role": "user", "content": content}]
         }
 
         if extra_params:
@@ -183,6 +209,7 @@ def process_single_item(args):
         item = json.loads(line.strip())
         item_id = item.get("id", f"unknown_{idx}")
         query = item.get("query", "")
+        image_url = item.get("image_url")
         item_params = item.get("param", {})
 
         merged_params = {}
@@ -192,7 +219,7 @@ def process_single_item(args):
             merged_params.update(item_params)
 
         client = APIClient(api_key, model_id, base_url, timeout)
-        result, elapsed_time = client.call_api(query, merged_params)
+        result, elapsed_time = client.call_api(query, image_url, merged_params)
 
         result_data = {
             "index": idx,
@@ -203,6 +230,9 @@ def process_single_item(args):
             "elapsed_time": round(elapsed_time, 3),
             "timestamp": datetime.now().isoformat()
         }
+
+        if image_url:
+            result_data["image_url"] = image_url
 
         for key, value in item.items():
             if key not in ['id', 'query', 'param']:
@@ -326,8 +356,11 @@ def process_data_file(
         "resumed": resume and len(processed_indices) > 0
     }
 
-    results = []
     time_records = []
+    output_file = os.path.join(output_dir, 'crawled_results.json')
+
+    # 断点续传时以追加模式写入，否则清空重写
+    write_mode = 'a' if processed_indices else 'w'
 
     if use_multiprocess:
         logger.info("使用多进程模式")
@@ -338,125 +371,121 @@ def process_data_file(
             if data_lines[idx].strip()
         ]
 
-        with Pool(processes=process_count) as pool:
-            for result in pool.imap_unordered(process_single_item, args_list):
-                if result['success']:
-                    stats['success'] += 1
-                    results.append(result['data'])
-                    time_records.append({
-                        'index': result['index'],
-                        'id': result['id'],
-                        'elapsed_time': result['elapsed_time'],
-                        'success': True,
-                        'timestamp': datetime.now().isoformat()
-                    })
-                    logger.info(f"[{len(results)}/{items_to_process}] 成功 - ID: {result['id']}, 耗时: {result['elapsed_time']:.3f}秒")
-                else:
-                    stats['failed'] += 1
-                    time_records.append({
-                        'index': result['index'],
-                        'id': f"unknown_{result['index']}",
-                        'elapsed_time': result['elapsed_time'],
-                        'success': False,
-                        'timestamp': datetime.now().isoformat()
-                    })
-                    logger.error(f"[{len(results)+stats['failed']}/{items_to_process}] 失败 - 索引: {result['index']}")
+        with open(output_file, write_mode, encoding='utf-8') as out_f:
+            with Pool(processes=process_count) as pool:
+                for result in pool.imap_unordered(process_single_item, args_list):
+                    if result['success']:
+                        stats['success'] += 1
+                        out_f.write(json.dumps(result['data'], ensure_ascii=False) + '\n')
+                        out_f.flush()
+                        time_records.append({
+                            'index': result['index'],
+                            'id': result['id'],
+                            'elapsed_time': result['elapsed_time'],
+                            'success': True,
+                            'timestamp': datetime.now().isoformat()
+                        })
+                        logger.info(f"[{stats['success']+stats['failed']}/{items_to_process}] 成功 - ID: {result['id']}, 耗时: {result['elapsed_time']:.3f}秒")
+                    else:
+                        stats['failed'] += 1
+                        time_records.append({
+                            'index': result['index'],
+                            'id': f"unknown_{result['index']}",
+                            'elapsed_time': result['elapsed_time'],
+                            'success': False,
+                            'timestamp': datetime.now().isoformat()
+                        })
+                        logger.error(f"[{stats['success']+stats['failed']}/{items_to_process}] 失败 - 索引: {result['index']}")
     else:
         logger.info("使用单进程模式")
         client = APIClient(config['api_key'], config['model_id'], config['base_url'], config.get('timeout', 120))
         delay = config.get('request_delay', 1.0)
 
-        for idx in indices_to_process:
-            line = data_lines[idx].strip()
-            if not line:
-                continue
+        with open(output_file, write_mode, encoding='utf-8') as out_f:
+            for idx in indices_to_process:
+                line = data_lines[idx].strip()
+                if not line:
+                    continue
 
-            try:
-                item = json.loads(line)
-                item_id = item.get("id", f"unknown_{idx}")
-                query = item.get("query", "")
-                item_params = item.get("param", {})
+                try:
+                    item = json.loads(line)
+                    item_id = item.get("id", f"unknown_{idx}")
+                    query = item.get("query", "")
+                    image_url = item.get("image_url")
+                    item_params = item.get("param", {})
 
-                merged_params = {}
-                if config.get('extra_params'):
-                    merged_params.update(config['extra_params'])
-                if item_params:
-                    merged_params.update(item_params)
+                    merged_params = {}
+                    if config.get('extra_params'):
+                        merged_params.update(config['extra_params'])
+                    if item_params:
+                        merged_params.update(item_params)
 
-                result, elapsed_time = client.call_api(query, merged_params)
+                    result, elapsed_time = client.call_api(query, image_url, merged_params)
 
-                result_data = {
-                    "index": idx,
-                    "id": item_id,
-                    "query": query,
-                    "param": merged_params,
-                    "api_response": result,
-                    "elapsed_time": round(elapsed_time, 3),
-                    "timestamp": datetime.now().isoformat()
-                }
+                    result_data = {
+                        "index": idx,
+                        "id": item_id,
+                        "query": query,
+                        "param": merged_params,
+                        "api_response": result,
+                        "elapsed_time": round(elapsed_time, 3),
+                        "timestamp": datetime.now().isoformat()
+                    }
 
-                for key, value in item.items():
-                    if key not in ['id', 'query', 'param']:
-                        result_data[key] = value
+                    if image_url:
+                        result_data["image_url"] = image_url
 
-                if result["success"]:
-                    stats["success"] += 1
-                    results.append(result_data)
-                    time_records.append({
-                        'index': idx,
-                        'id': item_id,
-                        'elapsed_time': elapsed_time,
-                        'success': True,
-                        'timestamp': datetime.now().isoformat()
-                    })
-                    logger.info(f"[{len(results)}/{items_to_process}] 成功 - ID: {item_id}, 耗时: {elapsed_time:.3f}秒")
-                else:
+                    for key, value in item.items():
+                        if key not in ['id', 'query', 'param']:
+                            result_data[key] = value
+
+                    if result["success"]:
+                        stats["success"] += 1
+                        time_records.append({
+                            'index': idx,
+                            'id': item_id,
+                            'elapsed_time': elapsed_time,
+                            'success': True,
+                            'timestamp': datetime.now().isoformat()
+                        })
+                        logger.info(f"[{stats['success']+stats['failed']}/{items_to_process}] 成功 - ID: {item_id}, 耗时: {elapsed_time:.3f}秒")
+                    else:
+                        stats["failed"] += 1
+                        time_records.append({
+                            'index': idx,
+                            'id': item_id,
+                            'elapsed_time': elapsed_time,
+                            'success': False,
+                            'timestamp': datetime.now().isoformat()
+                        })
+                        logger.error(f"[{stats['success']+stats['failed']}/{items_to_process}] 失败 - ID: {item_id}")
+
+                    # 无论成功失败都逐行写入
+                    out_f.write(json.dumps(result_data, ensure_ascii=False) + '\n')
+                    out_f.flush()
+
+                    if idx < indices_to_process[-1]:
+                        time.sleep(delay)
+
+                except Exception as e:
                     stats["failed"] += 1
-                    time_records.append({
-                        'index': idx,
-                        'id': item_id,
-                        'elapsed_time': elapsed_time,
-                        'success': False,
-                        'timestamp': datetime.now().isoformat()
-                    })
-                    logger.error(f"[{len(results)+stats['failed']}/{items_to_process}] 失败 - ID: {item_id}")
-
-                if idx < indices_to_process[-1]:
-                    time.sleep(delay)
-
-            except Exception as e:
-                stats["failed"] += 1
-                logger.error(f"处理错误 (索引 {idx}): {e}")
-
-    # 合并已有结果
-    if processed_indices:
-        try:
-            result_file = os.path.join(output_dir, 'crawled_results.json')
-            with open(result_file, 'r', encoding='utf-8') as f:
-                existing_data = json.load(f)
-            results = existing_data.get('results', []) + results
-            logger.info(f"已合并{len(existing_data.get('results', []))}条已有结果")
-        except:
-            pass
-
-    # 保存统一结果文件
-    stats["end_time"] = datetime.now().isoformat()
-    output_file = os.path.join(output_dir, 'crawled_results.json')
-
-    with open(output_file, 'w', encoding='utf-8') as f:
-        json.dump({
-            "stats": stats,
-            "results": results
-        }, f, ensure_ascii=False)
+                    logger.error(f"处理错误 (索引 {idx}): {e}")
 
     # 保存耗时统计
     save_time_stats(output_dir, time_records)
 
+    # stats记录到日志
+    stats["end_time"] = datetime.now().isoformat()
     logger.info("="*60)
     logger.info("爬取完成！")
+    logger.info(f"模型: {stats['model']}")
     logger.info(f"总计: {stats['total']} 条")
     logger.info(f"成功: {stats['success']} 条")
     logger.info(f"失败: {stats['failed']} 条")
+    logger.info(f"开始时间: {stats['start_time']}")
+    logger.info(f"结束时间: {stats['end_time']}")
+    logger.info(f"进程数: {stats['process_count']}")
+    logger.info(f"断点续传: {stats['resumed']}")
     logger.info(f"结果已保存到: {output_file}")
     logger.info(f"耗时统计已保存到: {os.path.join(output_dir, 'crawled_time.txt')}")
     logger.info("="*60)
